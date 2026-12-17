@@ -157,7 +157,8 @@ public class TransactionService : ITransactionService
             targetAccount = oldAccount;
         }
 
-        if (transaction.CategoryId != dto.CategoryId)
+        var categoryChanged = transaction.CategoryId != dto.CategoryId;
+        if (categoryChanged)
         {
             var newCategory = await _categoryRepository.GetByIdAsync(dto.CategoryId, userId);
             if (newCategory == null)
@@ -186,6 +187,15 @@ public class TransactionService : ITransactionService
             _accountRepository.Update(oldAccount);
             if (accountChanged)
                 _accountRepository.Update(targetAccount);
+
+            // Reclassificar à mão também ensina: sem isto a próxima importação da mesma
+            // descrição repetiria a categoria antiga que o usuário acabou de corrigir.
+            var descriptionKey = StatementTextNormalizer.Normalize(dto.Description);
+            if (categoryChanged && descriptionKey.Length > 0)
+            {
+                await _categoryRuleRepository.UpsertRangeAsync(
+                    userId, new[] { new CategoryRuleDraft(descriptionKey, dto.CategoryId) });
+            }
 
             await _transactionRepository.SaveChangesAsync();
             await dbTransaction.CommitAsync();

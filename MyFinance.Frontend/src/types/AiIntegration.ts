@@ -1,5 +1,8 @@
 // src/types/AiIntegration.ts
 
+/** De onde veio a categoria (ou sugestão) de uma linha — espelha o enum CategorySource da API. */
+export type CategorySource = 'None' | 'Rule' | 'History' | 'Merchant' | 'Similar' | 'File' | 'Keyword' | 'Ai';
+
 export interface AiTransactionResponseDto {
     date: string;
     description: string;
@@ -7,7 +10,16 @@ export interface AiTransactionResponseDto {
     accountId: string;
     categoryId: string | null;
     suggestedCategoryName: string | null;
+    // Preenchido quando a sugestão é uma categoria que o usuário já tem; nulo
+    // quando é um nome novo, que ainda precisaria ser criado.
+    suggestedCategoryId: string | null;
     isSuggestion: boolean;
+    source: CategorySource;
+    // Descrição normalizada pela API: lançamentos equivalentes têm a mesma chave.
+    descriptionKey: string;
+    // Parcelamento lido do extrato. Precisa voltar no lote, senão se perde.
+    installmentNumber: number | null;
+    installmentTotal: number | null;
     // Um lançamento igual já existe na conta. A linha continua na lista, mas
     // chega desmarcada na revisão.
     isDuplicate: boolean;
@@ -58,6 +70,8 @@ export interface SaveBatchTransactionRequestDto {
     categoryId: string | null;
     newCategoryName: string | null;
     isNewCategory: boolean;
+    installmentNumber?: number | null;
+    installmentTotal?: number | null;
 }
 
 /** Problema apontado pela API numa linha específica do lote enviado. */

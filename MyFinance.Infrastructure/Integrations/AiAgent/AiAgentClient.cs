@@ -93,8 +93,16 @@ namespace MyFinance.Infrastructure.Integrations.AiAgent
             }
         }
 
-        public async Task<IReadOnlyDictionary<string, string>?> SuggestCategoriesAsync(
-            IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames)
+        public Task<IReadOnlyDictionary<string, string>?> SuggestCategoriesAsync(
+            IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames) =>
+            SuggestCategoriesCoreAsync(descriptions, categoryNames, hints: null);
+
+        public Task<IReadOnlyDictionary<string, string>?> SuggestCategoriesAsync(
+            IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames, CategorySuggestionHints hints) =>
+            SuggestCategoriesCoreAsync(descriptions, categoryNames, hints);
+
+        private async Task<IReadOnlyDictionary<string, string>?> SuggestCategoriesCoreAsync(
+            IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames, CategorySuggestionHints? hints)
         {
             if (descriptions.Count == 0)
                 return new Dictionary<string, string>();
@@ -108,7 +116,7 @@ namespace MyFinance.Infrastructure.Integrations.AiAgent
 
                 var response = await _httpClient.PostAsJsonAsync(
                     "api/ai/suggest-categories",
-                    new { descriptions, categories = categoryNames },
+                    BuildSuggestionRequest(descriptions, categoryNames, hints),
                     cts.Token);
 
                 if (!response.IsSuccessStatusCode)
@@ -130,6 +138,27 @@ namespace MyFinance.Infrastructure.Integrations.AiAgent
                 _logger.LogWarning(ex, "Falha ao chamar o agente de IA para sugerir categorias.");
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Monta o corpo do pedido. Os campos de contexto só vão quando existem, para que um
+        /// agente mais antigo, que não os conhece, continue recebendo exatamente o que esperava.
+        /// </summary>
+        private static object BuildSuggestionRequest(
+            IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames, CategorySuggestionHints? hints)
+        {
+            if (hints is null)
+                return new { descriptions, categories = categoryNames };
+
+            return new
+            {
+                descriptions,
+                categories = categoryNames,
+                examples = hints.Examples.ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value.Select(e => new { description = e.Description, category = e.CategoryName })),
+                kinds = hints.Kinds
+            };
         }
 
         public async Task<string?> NarrateSuggestionAsync(SuggestionFactsDto facts)

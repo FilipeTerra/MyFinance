@@ -30,6 +30,14 @@ namespace MyFinance.Application.Interfaces.Services
             IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames);
 
         /// <summary>
+        /// Igual à sobrecarga sem contexto, mas entregando à IA como o usuário classificou
+        /// descrições parecidas (few-shot). Só é chamada quando há ao menos um exemplo;
+        /// sem histórico, vale a sobrecarga simples.
+        /// </summary>
+        Task<IReadOnlyDictionary<string, string>?> SuggestCategoriesAsync(
+            IReadOnlyList<string> descriptions, IReadOnlyList<string> categoryNames, CategorySuggestionHints hints);
+
+        /// <summary>
         /// Pede ao agente que redija o texto consultivo da sugestão de aporte a partir
         /// de números já calculados. Devolve <c>null</c> quando o agente não respondeu —
         /// a sugestão tem texto de template e continua completa sem IA.

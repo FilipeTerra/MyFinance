@@ -1,3 +1,5 @@
+using MyFinance.Application.Dtos.StatementImport;
+
 namespace MyFinance.Application.Dtos
 {
     public class AiTransactionResponseDto
@@ -9,6 +11,22 @@ namespace MyFinance.Application.Dtos
         public Guid? CategoryId { get; set; } // Nulo se for sugestão
         public string? SuggestedCategoryName { get; set; }
         public bool IsSuggestion { get; set; }
+
+        /// <summary>
+        /// Id da categoria sugerida quando ela já existe para o usuário. Permite à tela
+        /// pré-selecionar a categoria em vez de tratá-la como "nova" — só é nulo quando
+        /// a sugestão é um nome que o usuário ainda não tem.
+        /// </summary>
+        public Guid? SuggestedCategoryId { get; set; }
+
+        /// <summary>De onde veio a categoria ou a sugestão desta linha.</summary>
+        public CategorySource Source { get; set; } = CategorySource.None;
+
+        /// <summary>
+        /// Descrição normalizada (a mesma chave das regras aprendidas). Vai para a tela
+        /// para que ela agrupe lançamentos equivalentes sem reimplementar a normalização.
+        /// </summary>
+        public string DescriptionKey { get; set; } = string.Empty;
 
         /// <summary>
         /// Verdadeiro quando um lançamento igual já existe na conta. A transação

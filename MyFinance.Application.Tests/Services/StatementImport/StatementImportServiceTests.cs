@@ -251,6 +251,49 @@ public class StatementImportServiceTests
     }
 
     [Fact]
+    public async Task ImportAsync_EntregaAIaComoOUsuarioClassificouDescricoesParecidas()
+    {
+        AgenteNoAr();
+        // "ACADEMIA BODY TECH" ainda não tem categoria própria, mas o usuário já classificou
+        // uma descrição razoavelmente parecida: serve de exemplo, não de sugestão direta.
+        _transactionRepository.Setup(r => r.GetDescriptionCategoryHistoryAsync(_userId))
+            .ReturnsAsync(new[] { new DescriptionCategoryCount("BODY TECH FITNESS CLUB", _supermercado.Id, 3) });
+
+        CategorySuggestionHints? recebido = null;
+        _ai.Setup(a => a.SuggestCategoriesAsync(
+                It.IsAny<IReadOnlyList<string>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CategorySuggestionHints>()))
+            .Callback<IReadOnlyList<string>, IReadOnlyList<string>, CategorySuggestionHints>((_, _, hints) => recebido = hints)
+            .ReturnsAsync(new Dictionary<string, string>());
+
+        var arquivo = StatementFixtures.FromText(
+            "Data;Histórico;Valor\n05/03/2026;ACADEMIA BODY TECH;-99,90\n06/03/2026;PIX RECEBIDO JOAO;150,00\n");
+
+        await BuildSut().ImportAsync(arquivo, _accountId, _userId);
+
+        Assert.NotNull(recebido);
+        var exemplo = Assert.Single(recebido!.Examples["ACADEMIA BODY TECH"]);
+        Assert.Equal("BODY TECH FITNESS CLUB", exemplo.Description);
+        Assert.Equal("Supermercado", exemplo.CategoryName);
+        Assert.Equal("saida", recebido.Kinds["ACADEMIA BODY TECH"]);
+        Assert.Equal("entrada", recebido.Kinds["PIX RECEBIDO JOAO"]);
+        Assert.False(recebido.Examples.ContainsKey("PIX RECEBIDO JOAO"));
+    }
+
+    [Fact]
+    public async Task ImportAsync_SemHistoricoParecidoUsaOPedidoSimplesDeSempre()
+    {
+        AgenteNoAr();
+        _ai.Setup(a => a.SuggestCategoriesAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<IReadOnlyList<string>>()))
+            .ReturnsAsync(new Dictionary<string, string>());
+
+        await BuildSut().ImportAsync(StatementFixtures.InterCsv(), _accountId, _userId);
+
+        _ai.Verify(a => a.SuggestCategoriesAsync(
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CategorySuggestionHints>()),
+            Times.Never);
+    }
+
+    [Fact]
     public async Task ImportAsync_FalhaNaSugestaoNaoDerrubaAImportacao()
     {
         AgenteNoAr();

@@ -133,42 +133,6 @@
     padding: 8px 16px !important;
 }
 
-.category-select {
-    width: 100% !important; /* Força ocupar todo o espaço da célula */
-    min-width: 180px !important; /* Impede que ele fique "curto" como na foto */
-    height: 38px !important; /* Força uma altura padrão para o texto aparecer */
-    padding: 8px 12px !important;
-    border: 1px solid var(--slate-300) !important;
-    border-radius: var(--radius-sm) !important;
-    font-size: var(--text-base) !important;
-    color: var(--slate-700) !important;
-    background-color: var(--white) !important;
-    cursor: pointer;
-    appearance: auto !important; /* Garante que a setinha do navegador apareça */
-}
-
-.category-input {
-    width: 100% !important;
-    padding: 8px 12px !important;
-    border: 1px solid var(--blue-500) !important; /* Borda azul para destacar que está editando */
-    border-radius: var(--radius-sm) !important;
-    font-size: var(--text-base) !important;
-    background-color: var(--blue-50) !important;
-}
-
-.opt-suggestion { font-weight: bold; color: var(--amber-600); }
-.opt-custom { font-weight: bold; color: var(--blue-500); }
-
-/* Animação suave quando o input de texto aparece */
-.custom-fade-in {
-    animation: fadeInDown 0.3s ease-out;
-}
-
-@keyframes fadeInDown {
-    from { opacity: 0; transform: translateY(-10px); }
-    to { opacity: 1; transform: translateY(0); }
-}
-
 /* =========================================
    4. BADGES (Pílulas de Status)
    ========================================= */
@@ -221,6 +185,80 @@
     .review-btn-selecionar:hover {
         background-color: var(--slate-50);
     }
+
+/* =========================================
+   FILTROS E AÇÕES EM LOTE
+   Chips que filtram a tabela por situação, mais o "aceitar sugestões".
+   ========================================= */
+.review-filtros {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-4);
+    margin-bottom: var(--space-6);
+}
+
+.review-chip {
+    min-height: 44px;
+    padding: 0 var(--space-7);
+    border: 1px solid var(--slate-300);
+    border-radius: 9999px;
+    background-color: var(--white);
+    color: var(--slate-700);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+    .review-chip[aria-pressed="true"] {
+        border-color: var(--blue-600);
+        background-color: var(--blue-50);
+        color: var(--blue-700);
+    }
+
+.review-btn-aceitar {
+    min-height: 44px;
+    margin-left: auto;
+    border-color: var(--green-200);
+    background-color: var(--green-100);
+    color: #047857;
+}
+
+/* Aviso discreto de que a escolha foi copiada para linhas iguais. */
+.review-propagacao {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    margin-bottom: var(--space-6);
+    padding: var(--space-3) var(--space-6);
+    border: 1px solid var(--blue-200);
+    border-radius: var(--radius-md);
+    background-color: var(--blue-50);
+    color: var(--blue-700);
+    font-size: var(--text-sm);
+}
+
+    .review-propagacao span {
+        flex: 1;
+    }
+
+.review-propagacao-acao {
+    min-width: 44px;
+    min-height: 44px;
+    border: none;
+    background: transparent;
+    color: var(--blue-700);
+    font-size: var(--text-sm);
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.review-vazio {
+    padding: var(--space-12) !important;
+    text-align: center;
+    color: var(--slate-500);
+}
 
 /* =========================================
    ERRO APONTADO PELO SERVIDOR
@@ -425,20 +463,6 @@
         width: auto;
         min-width: 0;
         padding: 0 !important;
-    }
-
-    .category-select,
-    .category-input {
-        /* `height` fixo de 38px na regra base; no toque a altura mínima é 44. */
-        height: auto !important;
-        min-height: 44px;
-        min-width: 0 !important;
-        /* 16px é o piso: abaixo disso o Safari do iOS dá zoom na página ao focar
-           o campo, e a pessoa perde o contexto da lista. O guarda global do
-           index.css não alcança este campo — lá o seletor é de elemento
-           (`select`) e aqui a regra base é de classe, que vence mesmo com os
-           dois `!important`. */
-        font-size: 16px !important;
     }
 
     /* No cartão o esmaecimento cobre tudo menos os controles, que precisam

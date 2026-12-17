@@ -104,3 +104,52 @@
         background-color: var(--red-100);
         color: var(--red-700);
     }
+
+/* Área de soltar arquivos. Era toda estilo inline; virou classe para ganhar os
+   estados de "arrastando" e de foco por teclado. */
+.upload-dropzone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-4);
+    min-height: 44px;
+    padding: var(--space-12);
+    border: 2px dashed var(--slate-300);
+    border-radius: var(--radius-md);
+    background-color: var(--slate-50);
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 0.2s, border-color 0.2s;
+}
+
+    .upload-dropzone:focus-visible {
+        outline: 2px solid var(--blue-500);
+        outline-offset: 2px;
+    }
+
+.upload-dropzone--pronta {
+    border-color: var(--green-200);
+    background-color: #f0fdf4;
+}
+
+.upload-dropzone--arrastando {
+    border-color: var(--blue-500);
+    background-color: var(--blue-50);
+}
+
+.upload-dropzone-texto {
+    color: var(--slate-600);
+    font-size: var(--text-md);
+}
+
+.upload-dropzone-pronta-texto {
+    color: #15803d;
+    font-weight: 500;
+    font-size: var(--text-md);
+}
+
+.upload-dropzone-dica {
+    color: #16a34a;
+    font-size: var(--text-xs);
+}

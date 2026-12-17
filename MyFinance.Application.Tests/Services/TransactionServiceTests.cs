@@ -266,6 +266,65 @@ public class TransactionServiceTests
     }
 
     [Fact]
+    public async Task UpdateTransactionAsync_TrocarACategoriaEnsinaARegraParaAProximaImportacao()
+    {
+        var account = BuildAccount(1000m);
+        var antiga = BuildCategory();
+        var nova = new Category("Transporte", _userId);
+        var existing = new Transaction("DL*UberRides", -20m, TransactionType.Expense, DateTime.UtcNow, account.Id, antiga.Id);
+
+        _transactionRepository.Setup(r => r.GetByIdAsync(existing.Id, _userId)).ReturnsAsync(existing);
+        _accountRepository.Setup(r => r.GetByIdAsync(account.Id, _userId)).ReturnsAsync(account);
+        _categoryRepository.Setup(r => r.GetByIdAsync(nova.Id, _userId)).ReturnsAsync(nova);
+
+        var dto = new UpdateTransactionRequestDto
+        {
+            Description = "DL*UberRides",
+            Amount = 20m,
+            Type = TransactionType.Expense,
+            Date = DateTime.UtcNow,
+            AccountId = account.Id,
+            CategoryId = nova.Id
+        };
+
+        var result = await _sut.UpdateTransactionAsync(existing.Id, dto, _userId);
+
+        Assert.True(result.Success);
+        _categoryRuleRepository.Verify(r => r.UpsertRangeAsync(
+            _userId,
+            It.Is<IReadOnlyCollection<CategoryRuleDraft>>(drafts =>
+                drafts.Single().DescriptionKey == "DL UBERRIDES"
+                && drafts.Single().CategoryId == nova.Id)),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task UpdateTransactionAsync_SemTrocarACategoriaNaoMexeNasRegras()
+    {
+        var account = BuildAccount(1000m);
+        var category = BuildCategory();
+        var existing = new Transaction("Antiga", -100m, TransactionType.Expense, DateTime.UtcNow, account.Id, category.Id);
+
+        _transactionRepository.Setup(r => r.GetByIdAsync(existing.Id, _userId)).ReturnsAsync(existing);
+        _accountRepository.Setup(r => r.GetByIdAsync(account.Id, _userId)).ReturnsAsync(account);
+
+        var dto = new UpdateTransactionRequestDto
+        {
+            Description = "Só o valor mudou",
+            Amount = 90m,
+            Type = TransactionType.Expense,
+            Date = DateTime.UtcNow,
+            AccountId = account.Id,
+            CategoryId = category.Id
+        };
+
+        await _sut.UpdateTransactionAsync(existing.Id, dto, _userId);
+
+        _categoryRuleRepository.Verify(r => r.UpsertRangeAsync(
+            It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<CategoryRuleDraft>>()), Times.Never);
+    }
+
+    [Fact]
     public async Task UpdateTransactionAsync_WhenTransactionNotFound_ReturnsFailure()
     {
         _transactionRepository.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync((Transaction?)null);

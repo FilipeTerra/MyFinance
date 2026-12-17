@@ -132,7 +132,7 @@ public class TransactionRepository : ITransactionRepository
         return await _context.Transactions
             .Where(t => t.Account.UserId == userId)
             .GroupBy(t => new { t.Description, t.CategoryId })
-            .Select(g => new DescriptionCategoryCount(g.Key.Description, g.Key.CategoryId, g.Count()))
+            .Select(g => new DescriptionCategoryCount(g.Key.Description, g.Key.CategoryId, g.Count(), g.Max(t => t.Date)))
             .ToListAsync();
     }
 

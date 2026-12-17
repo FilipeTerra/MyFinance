@@ -292,8 +292,14 @@ public class StatementImportService : IStatementImportService
         }
 
         var descriptions = unresolved.Select(t => t.Description).Distinct().ToList();
-        var suggestions = await _aiIntegrationService.SuggestCategoriesAsync(
-            descriptions, context.CategoryIdsByName.Keys.ToList());
+        var categoryNames = context.CategoryIdsByName.Keys.ToList();
+        var hints = BuildSuggestionHints(unresolved, context);
+
+        // Com histórico parecido, a IA recebe como o usuário classificou aquilo; sem ele,
+        // o pedido é o mesmo de sempre.
+        var suggestions = hints.Examples.Count > 0
+            ? await _aiIntegrationService.SuggestCategoriesAsync(descriptions, categoryNames, hints)
+            : await _aiIntegrationService.SuggestCategoriesAsync(descriptions, categoryNames);
 
         if (suggestions is null)
         {
@@ -315,6 +321,7 @@ public class StatementImportService : IStatementImportService
                 // A IA escolheu entre as categorias que o usuário já tem, mas ela
                 // acerta menos que uma regra confirmada: fica como sugestão.
                 transaction.SuggestedCategoryName = context.CategoryNamesById[categoryId];
+                transaction.SuggestedCategoryId = categoryId;
             }
             else
             {
@@ -322,10 +329,41 @@ public class StatementImportService : IStatementImportService
             }
 
             transaction.IsSuggestion = true;
+            transaction.Source = CategorySource.Ai;
             applied++;
         }
 
         result.AiUsed = result.AiUsed || applied > 0;
+    }
+
+    /// <summary>
+    /// Para cada descrição pendente, junta as classificações antigas mais parecidas do
+    /// próprio usuário e se foi entrada ou saída. Roda uma vez por lote, com o índice que
+    /// já está em memória — não toca o banco.
+    /// </summary>
+    private static CategorySuggestionHints BuildSuggestionHints(
+        IReadOnlyList<AiTransactionResponseDto> unresolved, CategoryResolutionContext context)
+    {
+        var examples = new Dictionary<string, IReadOnlyList<CategoryExample>>(StringComparer.Ordinal);
+        var kinds = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var transaction in unresolved)
+        {
+            if (kinds.ContainsKey(transaction.Description))
+                continue;
+
+            kinds[transaction.Description] = transaction.Amount >= 0 ? "entrada" : "saida";
+
+            var neighbors = SimilarDescriptionMatcher.Examples(context.Similarity, transaction.DescriptionKey);
+            if (neighbors.Count > 0)
+            {
+                examples[transaction.Description] = neighbors
+                    .Select(n => new CategoryExample(n.DescriptionKey, context.CategoryNamesById[n.CategoryId]))
+                    .ToList();
+            }
+        }
+
+        return new CategorySuggestionHints(examples, kinds);
     }
 
     private static FileParseOutcome Unreadable(StatementFile file, bool aiUnavailable)
