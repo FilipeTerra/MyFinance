@@ -98,6 +98,11 @@ export function useDialogBehavior({
             if (!noTopo()) return;
 
             if (evento.key === 'Escape') {
+                // Um combobox com a lista aberta consome o Escape para fechar só
+                // a própria lista, e não o diálogo inteiro.
+                const alvo = evento.target as HTMLElement | null;
+                if (alvo?.getAttribute?.('aria-expanded') === 'true') return;
+
                 evento.preventDefault();
                 onFecharRef.current();
                 return;

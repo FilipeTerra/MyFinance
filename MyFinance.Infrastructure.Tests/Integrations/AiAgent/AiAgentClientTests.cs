@@ -108,6 +108,43 @@ public class AiAgentClientTests
     }
 
     [Fact]
+    public async Task SuggestCategoriesAsync_ComContexto_EnviaExemplosEEntradaOuSaida()
+    {
+        var handler = new FakeHttpMessageHandler(HttpStatusCode.OK, """{"success":true,"suggestions":{}}""");
+        var hints = new CategorySuggestionHints(
+            new Dictionary<string, IReadOnlyList<CategoryExample>>
+            {
+                ["ACADEMIA BODY TECH"] = new[] { new CategoryExample("BODY TECH FITNESS CLUB", "Saúde") }
+            },
+            new Dictionary<string, string> { ["ACADEMIA BODY TECH"] = "saida" });
+
+        await BuildSut(handler).SuggestCategoriesAsync(
+            new[] { "ACADEMIA BODY TECH" }, new[] { "Saúde" }, hints);
+
+        var body = await handler.Requests.Single().Content!.ReadAsStringAsync();
+        using var json = System.Text.Json.JsonDocument.Parse(body);
+        var example = json.RootElement.GetProperty("examples").GetProperty("ACADEMIA BODY TECH")[0];
+
+        Assert.Equal("BODY TECH FITNESS CLUB", example.GetProperty("description").GetString());
+        Assert.Equal("Saúde", example.GetProperty("category").GetString());
+        Assert.Equal("saida", json.RootElement.GetProperty("kinds").GetProperty("ACADEMIA BODY TECH").GetString());
+    }
+
+    [Fact]
+    public async Task SuggestCategoriesAsync_SemContexto_MantemOCorpoDeSempre()
+    {
+        var handler = new FakeHttpMessageHandler(HttpStatusCode.OK, """{"success":true,"suggestions":{}}""");
+
+        await BuildSut(handler).SuggestCategoriesAsync(new[] { "POSTO X" }, new[] { "Transporte" });
+
+        var body = await handler.Requests.Single().Content!.ReadAsStringAsync();
+        using var json = System.Text.Json.JsonDocument.Parse(body);
+
+        Assert.False(json.RootElement.TryGetProperty("examples", out _));
+        Assert.False(json.RootElement.TryGetProperty("kinds", out _));
+    }
+
+    [Fact]
     public async Task SuggestCategoriesAsync_QuandoOAgenteEstaFora_RetornaNullEmVezDeLancar()
     {
         var sut = BuildSut(new FakeHttpMessageHandler(new HttpRequestException("connection refused")));

@@ -6,7 +6,7 @@ namespace MyFinance.Application.Services.StatementImport;
 /// <summary>
 /// Atribui categoria às linhas do extrato sem consultar serviço nenhum, na ordem
 /// do mais confiável para o menos: regra que o usuário confirmou, histórico dele,
-/// e por fim o que o próprio documento informa. O que não se resolve fica em
+/// o que o próprio documento informa, descrições parecidas e comerciantes conhecidos. O que não se resolve fica em
 /// branco de propósito — chutar categoria errada custa mais ao usuário do que
 /// deixá-lo escolher na tela de revisão.
 /// </summary>
@@ -42,11 +42,13 @@ public static class CategoryResolver
         AiTransactionResponseDto dto, ParsedStatementEntry entry, CategoryResolutionContext context)
     {
         var key = StatementTextNormalizer.Normalize(entry.Description);
+        dto.DescriptionKey = key;
 
         // 1. Regra aprendida: o usuário já disse explicitamente onde isso entra.
         if (key.Length > 0 && context.RulesByDescriptionKey.TryGetValue(key, out var ruleCategoryId))
         {
             dto.CategoryId = ruleCategoryId;
+            dto.Source = CategorySource.Rule;
             return;
         }
 
@@ -55,6 +57,7 @@ public static class CategoryResolver
         if (key.Length > 0 && context.HistoryByDescriptionKey.TryGetValue(key, out var historyCategoryId))
         {
             dto.CategoryId = historyCategoryId;
+            dto.Source = CategorySource.History;
             return;
         }
 
@@ -63,29 +66,62 @@ public static class CategoryResolver
         var merchant = StatementTextNormalizer.MerchantToken(entry.Description);
         if (merchant.Length > 0 && context.HistoryByMerchantToken.TryGetValue(merchant, out var merchantCategoryId))
         {
-            dto.SuggestedCategoryName = context.CategoryNamesById[merchantCategoryId];
-            dto.IsSuggestion = true;
+            Suggest(dto, merchantCategoryId, CategorySource.Merchant, context);
             return;
         }
 
-        // 4. Categoria que veio no próprio arquivo (o CSV do Inter traz uma).
-        if (!string.IsNullOrWhiteSpace(entry.FileCategoryName))
+        // 4. Categoria que veio no próprio arquivo (o CSV do Inter traz uma). Quando
+        // ela já existe para o usuário, é atribuída. Quando é um nome que ele não tem,
+        // vira só um plano B: antes de propor criar categoria nova, vale tentar o que
+        // ele próprio já classificou.
+        var fileCategoryName = entry.FileCategoryName?.Trim();
+        if (!string.IsNullOrEmpty(fileCategoryName)
+            && context.CategoryIdsByName.TryGetValue(fileCategoryName, out var fileCategoryId))
         {
-            if (context.CategoryIdsByName.TryGetValue(entry.FileCategoryName.Trim(), out var fileCategoryId))
-            {
-                dto.CategoryId = fileCategoryId;
-                return;
-            }
+            dto.CategoryId = fileCategoryId;
+            dto.Source = CategorySource.File;
+            return;
+        }
 
+        // 5. Descrição parecida com algo que o usuário já classificou (erro de digitação,
+        // espaço a mais, filial diferente). Parecido não é igual: só sugere.
+        var similar = SimilarDescriptionMatcher.Suggest(context.Similarity, key);
+        if (similar is not null)
+        {
+            Suggest(dto, similar.CategoryId, CategorySource.Similar, context);
+            return;
+        }
+
+        // 6. Comerciante famoso e o usuário tem uma categoria para ele.
+        var hinted = KeywordCategoryHints.Resolve(key, context.CategoryIdsByName);
+        if (hinted is not null)
+        {
+            Suggest(dto, hinted.Value, CategorySource.Keyword, context);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(fileCategoryName))
+        {
             dto.SuggestedCategoryName = entry.FileCategoryName;
             dto.IsSuggestion = true;
+            dto.Source = CategorySource.File;
             return;
         }
 
-        // 5. Sem pista alguma: o usuário classifica na revisão.
+        // 7. Sem pista alguma: o usuário classifica na revisão.
         dto.CategoryId = null;
         dto.SuggestedCategoryName = null;
         dto.IsSuggestion = false;
+        dto.Source = CategorySource.None;
+    }
+
+    private static void Suggest(
+        AiTransactionResponseDto dto, Guid categoryId, CategorySource source, CategoryResolutionContext context)
+    {
+        dto.SuggestedCategoryName = context.CategoryNamesById[categoryId];
+        dto.SuggestedCategoryId = categoryId;
+        dto.IsSuggestion = true;
+        dto.Source = source;
     }
 
     /// <summary>Linhas que continuam sem categoria e sem sugestão após a cadeia determinística.</summary>

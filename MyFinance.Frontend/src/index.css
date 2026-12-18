@@ -308,9 +308,8 @@ img, svg, video, canvas {
        Atenção ao alcance: entre duas declarações `!important`, quem decide
        ainda é a especificidade — e este seletor é de elemento. Ele cobre
        `.gastos-account-select` (13px) e `.filter-group input` (14px), que não
-       usam `!important`, mas NÃO alcança `.category-select`, cuja regra base é
-       de classe e já vem com `!important`. Esse campo resolve o piso de 16px
-       por conta própria, no ReviewImportModal.css.
+       usam `!important`. O campo de categoria da revisão de importação
+       (`.category-combobox-input`) já nasce com 16px por conta própria.
 
        O `max()` preserva campos que já sejam maiores que 16px. */
     input, select, textarea {

@@ -2,11 +2,13 @@
 import React, { useState, useEffect } from 'react';
 import type {
     BatchLineError,
+    CategorySource,
     SaveBatchTransactionRequestDto,
     StatementImportResultDto,
 } from '../../types/AiIntegration';
 import type { CategoryResponseDto } from '../../types/CategoryResponseDto';
 import { Modal } from '../Shared/ui/Modal';
+import { CategoryCombobox, type CategoryChoice } from '../Categories/CategoryCombobox';
 import './ReviewImportModal.css';
 
 interface ReviewImportModalProps {
@@ -18,14 +20,68 @@ interface ReviewImportModalProps {
     onConfirm: (finalTransactions: SaveBatchTransactionRequestDto[]) => Promise<BatchLineError[]>;
 }
 
+/**
+ * De onde veio a categoria da linha. 'Manual' é o usuário escolhendo na própria linha;
+ * 'Propagated' é a categoria copiada de outra linha igual — por isso pode ser
+ * sobrescrita por uma escolha posterior, ao contrário de 'Manual'.
+ */
+type RowOrigin = CategorySource | 'Manual' | 'Propagated';
+
+/**
+ * Situação exibida na coluna Status. 'defined' cobre a categoria que o usuário escolheu
+ * (ou que o próprio arquivo informou): já está resolvida, mas não veio do histórico.
+ */
+type RowStatus = 'duplicate' | 'undefined' | 'suggested' | 'history' | 'defined';
+type RowFilter = 'all' | 'defined' | 'pending';
+
 interface EditableTransaction extends SaveBatchTransactionRequestDto {
-    isCustomEditing: boolean;
-    customCategoryText: string;
     // Só as linhas marcadas vão para o lote. Duplicatas chegam desmarcadas.
     selected: boolean;
     isDuplicate: boolean;
     sourceFileName: string | null;
+    descriptionKey: string;
+    origin: RowOrigin;
+    // A categoria da linha ainda é um palpite que o usuário não confirmou.
+    suggested: boolean;
 }
+
+interface PropagationNotice {
+    count: number;
+    // Estado anterior das linhas alteradas, para o "desfazer".
+    previous: Array<[number, EditableTransaction]>;
+}
+
+/** Dica (title) da sugestão, para quem quiser saber de onde ela veio. */
+const SUGGESTION_HINTS: Partial<Record<RowOrigin, string>> = {
+    Merchant: 'Mesmo comerciante de lançamentos anteriores',
+    Similar: 'Descrição parecida com lançamentos anteriores',
+    Keyword: 'Comerciante conhecido',
+    File: 'Categoria informada pelo extrato',
+    Ai: 'Palpite da IA',
+};
+
+// Quando a descrição já traz "(Parcela 2 de 6)", repetir a informação abaixo só polui a linha.
+const MARCADOR_DE_PARCELA = /parcela\s+\d+\s+de\s+\d+/i;
+
+const hasCategory = (tx: EditableTransaction) =>
+    tx.isNewCategory ? !!tx.newCategoryName?.trim() : !!tx.categoryId;
+
+const statusOf = (tx: EditableTransaction): RowStatus => {
+    if (tx.isDuplicate) return 'duplicate';
+    if (!hasCategory(tx)) return 'undefined';
+    if (tx.suggested) return 'suggested';
+    return tx.origin === 'Rule' || tx.origin === 'History' ? 'history' : 'defined';
+};
+
+/** "Definidos" são os já resolvidos; "Pendentes" é tudo o que ainda pede atenção. */
+const matchesFilter = (status: RowStatus, filter: RowFilter) =>
+    filter === 'all'
+    || (filter === 'defined' ? status === 'history' || status === 'defined' : status !== 'history' && status !== 'defined');
+
+const fieldsFromChoice = (choice: CategoryChoice) =>
+    choice.categoryId
+        ? { categoryId: choice.categoryId, isNewCategory: false, newCategoryName: null }
+        : { categoryId: null, isNewCategory: true, newCategoryName: choice.newCategoryName };
 
 export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
     isOpen,
@@ -38,12 +94,16 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
     // Erro que o servidor apontou, por posição na tabela desta tela.
     const [errosPorLinha, setErrosPorLinha] = useState<Record<number, string>>({});
     const [salvando, setSalvando] = useState(false);
+    const [filtro, setFiltro] = useState<RowFilter>('all');
+    const [propagacao, setPropagacao] = useState<PropagationNotice | null>(null);
     const aiTransactions = importResult.transactions;
 
     const selecionadas = editableTransactions.filter(tx => tx.selected);
-    // "Pendente" é o que falta categorizar entre o que vai ser salvo — linha
-    // desmarcada sem categoria não impede nada.
-    const pendentes = selecionadas.filter(tx => !tx.isNewCategory && !tx.categoryId).length;
+    // Sem categoria entre o que vai ser salvo — linha desmarcada sem categoria não impede nada.
+    const semCategoria = selecionadas.filter(tx => !hasCategory(tx)).length;
+    const sugeridas = selecionadas.filter(tx => statusOf(tx) === 'suggested').length;
+    const definidos = editableTransactions.filter(tx => matchesFilter(statusOf(tx), 'defined')).length;
+    const pendentes = editableTransactions.length - definidos;
     const todasSelecionadas = editableTransactions.length > 0
         && selecionadas.length === editableTransactions.length;
     // Com um arquivo só, a tela fica exatamente como sempre foi — o resumo por
@@ -53,20 +113,27 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
     useEffect(() => {
         if (aiTransactions && aiTransactions.length > 0) {
             const initialData: EditableTransaction[] = aiTransactions.map(tx => {
-                // Como agora a tipagem é estrita e a rota está certa, podemos confiar nas propriedades em minúsculo
+                // Sugestão de categoria que o usuário já tem vira escolha pré-selecionada;
+                // só um nome inédito precisa ser criado ao salvar.
+                const suggestsExisting = tx.isSuggestion && !!tx.suggestedCategoryId;
+                const suggestsNew = tx.isSuggestion && !tx.suggestedCategoryId && !!tx.suggestedCategoryName;
+
                 return {
                     date: tx.date,
                     description: tx.description,
                     amount: tx.amount,
                     accountId: tx.accountId,
-                    categoryId: tx.categoryId,
-                    newCategoryName: tx.isSuggestion ? tx.suggestedCategoryName : null,
-                    isNewCategory: tx.isSuggestion,
-                    isCustomEditing: false,
-                    customCategoryText: tx.isSuggestion && tx.suggestedCategoryName ? tx.suggestedCategoryName : '',
+                    categoryId: tx.categoryId ?? (suggestsExisting ? tx.suggestedCategoryId : null),
+                    newCategoryName: suggestsNew ? tx.suggestedCategoryName : null,
+                    isNewCategory: suggestsNew,
+                    installmentNumber: tx.installmentNumber,
+                    installmentTotal: tx.installmentTotal,
                     selected: !tx.isDuplicate,
                     isDuplicate: tx.isDuplicate,
-                    sourceFileName: tx.sourceFileName
+                    sourceFileName: tx.sourceFileName,
+                    descriptionKey: tx.descriptionKey,
+                    origin: tx.source ?? 'None',
+                    suggested: tx.isSuggestion
                 };
             });
             setEditableTransactions(initialData);
@@ -83,38 +150,51 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
         });
     };
 
-    const handleCategoryChange = (index: number, selectedValue: string, originalSuggestion: string | null) => {
-        const updatedList = [...editableTransactions];
+    /**
+     * Aplica a escolha à linha e a propaga para as outras com a mesma descrição que
+     * ainda não foram decididas (sem categoria, sugeridas ou copiadas de outra) —
+     * classificar "UBER *TRIP" uma vez resolve as oito. Linhas que vieram de regra,
+     * histórico ou que o usuário escolheu à mão nunca são sobrescritas.
+     */
+    const handleCategoryChange = (index: number, choice: CategoryChoice) => {
+        const alvo = editableTransactions[index];
+        const campos = fieldsFromChoice(choice);
+        const anteriores: Array<[number, EditableTransaction]> = [];
 
-        if (selectedValue === "SUGGESTION") {
-            updatedList[index].isNewCategory = true;
-            updatedList[index].categoryId = null;
-            updatedList[index].newCategoryName = originalSuggestion;
-            updatedList[index].isCustomEditing = false;
-            updatedList[index].customCategoryText = originalSuggestion || '';
-        }
-        else if (selectedValue === "CUSTOM") {
-            updatedList[index].isNewCategory = true;
-            updatedList[index].categoryId = null;
-            updatedList[index].isCustomEditing = true;
-            updatedList[index].customCategoryText = originalSuggestion || '';
-            updatedList[index].newCategoryName = updatedList[index].customCategoryText;
-        }
-        else {
-            updatedList[index].isNewCategory = false;
-            updatedList[index].categoryId = selectedValue;
-            updatedList[index].newCategoryName = null;
-            updatedList[index].isCustomEditing = false;
-        }
+        const atualizadas = editableTransactions.map((tx, i) => {
+            if (i === index)
+                return { ...tx, ...campos, origin: 'Manual' as const, suggested: false };
 
-        setEditableTransactions(updatedList);
+            // Sem chave (vazia ou ausente, se a API for mais antiga) não há como afirmar que
+            // duas linhas são iguais — `undefined === undefined` as juntaria todas.
+            const mesmaDescricao = !!alvo.descriptionKey && tx.descriptionKey === alvo.descriptionKey;
+            const decidida = hasCategory(tx) && !tx.suggested && tx.origin !== 'Propagated';
+            if (!mesmaDescricao || tx.origin === 'Manual' || decidida) return tx;
+
+            anteriores.push([i, tx]);
+            return { ...tx, ...campos, origin: 'Propagated' as const, suggested: false };
+        });
+
+        setEditableTransactions(atualizadas);
+        setPropagacao(anteriores.length > 0 ? { count: anteriores.length, previous: anteriores } : null);
         limparErro(index);
     };
 
+    const desfazerPropagacao = () => {
+        if (!propagacao) return;
+        const porIndice = new Map(propagacao.previous);
+        setEditableTransactions(atuais => atuais.map((tx, i) => porIndice.get(i) ?? tx));
+        setPropagacao(null);
+    };
+
+    const aceitarSugestoes = () => {
+        setEditableTransactions(atuais => atuais.map(tx =>
+            tx.selected && statusOf(tx) === 'suggested' ? { ...tx, suggested: false } : tx));
+        setPropagacao(null);
+    };
+
     const handleSelectionChange = (index: number, selected: boolean) => {
-        const updatedList = [...editableTransactions];
-        updatedList[index].selected = selected;
-        setEditableTransactions(updatedList);
+        setEditableTransactions(atuais => atuais.map((tx, i) => i === index ? { ...tx, selected } : tx));
         limparErro(index);
     };
 
@@ -122,18 +202,7 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
         setEditableTransactions(editableTransactions.map(tx => ({ ...tx, selected })));
     };
 
-    const handleCustomTextChange = (index: number, newText: string) => {
-        const updatedList = [...editableTransactions];
-        updatedList[index].customCategoryText = newText;
-        updatedList[index].newCategoryName = newText;
-        setEditableTransactions(updatedList);
-        limparErro(index);
-    };
-
-    const canSubmit = !salvando && selecionadas.length > 0 && selecionadas.every(tx => {
-        if (!tx.isNewCategory) return !!tx.categoryId;
-        return tx.newCategoryName && tx.newCategoryName.trim() !== '';
-    });
+    const canSubmit = !salvando && selecionadas.length > 0 && semCategoria === 0;
 
     const handleConfirm = async () => {
         // O índice que o servidor devolve é da lista ENVIADA — só as marcadas.
@@ -152,7 +221,9 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                 accountId: tx.accountId,
                 categoryId: !tx.isNewCategory ? tx.categoryId : null,
                 newCategoryName: tx.isNewCategory ? tx.newCategoryName : null,
-                isNewCategory: tx.isNewCategory
+                isNewCategory: tx.isNewCategory,
+                installmentNumber: tx.installmentNumber,
+                installmentTotal: tx.installmentTotal
             });
         });
 
@@ -171,7 +242,33 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
         }
     };
 
+    const renderStatus = (tx: EditableTransaction, erro: string | undefined) => {
+        if (erro) return <span className="review-erro-linha">⛔ {erro}</span>;
+
+        switch (statusOf(tx)) {
+            case 'duplicate':
+                return <span className="badge badge-duplicate">🔁 Já importada</span>;
+            case 'undefined':
+                return <span className="badge badge-pending">⚠️ Indefinido</span>;
+            case 'suggested': {
+                const dica = [
+                    SUGGESTION_HINTS[tx.origin],
+                    tx.isNewCategory ? 'a categoria será criada ao salvar' : null
+                ].filter(Boolean).join(' — ');
+                return <span className="badge badge-new" title={dica || undefined}>💡 Sugestão</span>;
+            }
+            case 'history':
+                return <span className="badge badge-ok">🕘 Histórico</span>;
+            default:
+                return <span className="badge badge-ok">✅ Definida</span>;
+        }
+    };
+
     if (!isOpen) return null;
+
+    const visiveis = editableTransactions
+        .map((tx, index) => ({ tx, index }))
+        .filter(({ tx }) => matchesFilter(statusOf(tx), filtro));
 
     return (
         <Modal
@@ -197,8 +294,8 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                         {importResult.parserUsed
                             ? `Arquivo lido por: ${importResult.parserUsed}. `
                             : ''}
-                        Revise as categorias antes de salvar. Você pode aceitar a sugestão, escolher uma
-                        categoria existente ou digitar um novo nome.
+                        Revise as categorias antes de salvar. Ao escolher uma categoria, as linhas
+                        iguais ainda sem decisão recebem a mesma.
                     </p>
 
                     {multiplosArquivos && (
@@ -218,8 +315,8 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                         <p className="modal-aviso" role="status">
                             ⚠️ O agente de IA está indisponível. As transações foram lidas normalmente e
                             classificadas pelo que você já registrou antes
-                            {pendentes > 0
-                                ? `; ${pendentes} ainda precisa(m) de categoria.`
+                            {semCategoria > 0
+                                ? `; ${semCategoria} ainda precisa(m) de categoria.`
                                 : '.'}
                         </p>
                     )}
@@ -251,6 +348,50 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                         </button>
                     </div>
 
+                    <div className="review-filtros" role="group" aria-label="Filtrar lançamentos">
+                        {([
+                            ['all', `Todos (${editableTransactions.length})`],
+                            ['defined', `Definidos (${definidos})`],
+                            ['pending', `Pendentes (${pendentes})`],
+                        ] as Array<[RowFilter, string]>).map(([valor, rotulo]) => (
+                            <button
+                                key={valor}
+                                type="button"
+                                className="review-chip"
+                                aria-pressed={filtro === valor}
+                                onClick={() => setFiltro(valor)}
+                            >
+                                {rotulo}
+                            </button>
+                        ))}
+
+                        {sugeridas > 0 && (
+                            <button type="button" className="review-btn-selecionar review-btn-aceitar" onClick={aceitarSugestoes}>
+                                ✓ Aceitar {sugeridas} sugest{sugeridas === 1 ? 'ão' : 'ões'}
+                            </button>
+                        )}
+                    </div>
+
+                    {propagacao && (
+                        <div className="review-propagacao" role="status">
+                            <span>
+                                Aplicado a mais {propagacao.count} lançamento{propagacao.count === 1 ? '' : 's'} igual
+                                {propagacao.count === 1 ? '' : 'is'}.
+                            </span>
+                            <button type="button" className="review-propagacao-acao" onClick={desfazerPropagacao}>
+                                Desfazer
+                            </button>
+                            <button
+                                type="button"
+                                className="review-propagacao-acao"
+                                onClick={() => setPropagacao(null)}
+                                aria-label="Dispensar aviso"
+                            >
+                                ×
+                            </button>
+                        </div>
+                    )}
+
                     <div className="table-container">
                         {/* Os `role` explícitos não são redundantes: no celular o CSS
                             troca o `display` de table/tr/td para virar cartões, e isso
@@ -268,8 +409,14 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                                 </tr>
                             </thead>
                             <tbody role="rowgroup">
-                                {editableTransactions.map((tx, index) => {
-                                    const originalAiTx = aiTransactions[index];
+                                {visiveis.length === 0 && (
+                                    <tr role="row">
+                                        <td role="cell" colSpan={6} className="review-vazio">
+                                            Nenhum lançamento neste filtro.
+                                        </td>
+                                    </tr>
+                                )}
+                                {visiveis.map(({ tx, index }) => {
                                     const erro = errosPorLinha[index];
 
                                     return (
@@ -277,7 +424,7 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                                             key={index}
                                             role="row"
                                             className={[
-                                                tx.isNewCategory ? 'row-suggestion' : 'row-confirmed',
+                                                matchesFilter(statusOf(tx), 'defined') ? 'row-confirmed' : 'row-suggestion',
                                                 tx.isDuplicate ? 'row-duplicate' : '',
                                                 tx.selected ? '' : 'row-unselected',
                                                 erro ? 'row-error' : ''
@@ -298,6 +445,11 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                                             <td role="cell" className="date-cell">{new Date(tx.date).toLocaleDateString('pt-BR')}</td>
                                             <td role="cell" className="desc-cell" title={tx.description}>
                                                 {tx.description}
+                                                {tx.installmentTotal && !MARCADOR_DE_PARCELA.test(tx.description) && (
+                                                    <span className="desc-cell-origem">
+                                                        Parcela {tx.installmentNumber} de {tx.installmentTotal}
+                                                    </span>
+                                                )}
                                                 {multiplosArquivos && tx.sourceFileName && (
                                                     <span className="desc-cell-origem">{tx.sourceFileName}</span>
                                                 )}
@@ -306,59 +458,15 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                                                 {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(tx.amount)}
                                             </td>
                                             <td role="cell" className="category-cell">
-                                                <select
-                                                    value={tx.isCustomEditing ? "CUSTOM" : (tx.isNewCategory && !tx.isCustomEditing ? "SUGGESTION" : (tx.categoryId || ""))}
-                                                    onChange={(e) => handleCategoryChange(index, e.target.value, originalAiTx.suggestedCategoryName || null)}
-                                                    className="category-select"
-                                                    aria-label={`Categoria de ${tx.description}`}
-                                                >
-                                                    <option value="" disabled>-- Selecione --</option>
-
-                                                    {originalAiTx.isSuggestion && (
-                                                        <option value="SUGGESTION" className="opt-suggestion">
-                                                            ✨ Sugestão: {originalAiTx.suggestedCategoryName}
-                                                        </option>
-                                                    )}
-
-                                                    <option value="CUSTOM" className="opt-custom">
-                                                        ➕ Criar Nova Categoria...
-                                                    </option>
-
-                                                    <optgroup label="Suas Categorias">
-                                                        {/* Agora podemos confiar que 'categories' é um array de CategoryResponseDto */}
-                                                        {categories && categories.length > 0 ? (
-                                                            categories.map(c => (
-                                                                <option key={c.id} value={c.id}>
-                                                                    {c.name}
-                                                                </option>
-                                                            ))
-                                                        ) : (
-                                                            <option disabled>Nenhuma categoria encontrada</option>
-                                                        )}
-                                                    </optgroup>
-                                                </select>
-
-                                                {tx.isCustomEditing && (
-                                                    <input
-                                                        type="text"
-                                                        className="category-input custom-fade-in"
-                                                        value={tx.customCategoryText}
-                                                        onChange={(e) => handleCustomTextChange(index, e.target.value)}
-                                                        placeholder="Digite o nome da nova categoria..."
-                                                        autoFocus
-                                                    />
-                                                )}
+                                                <CategoryCombobox
+                                                    categories={categories}
+                                                    value={{ categoryId: tx.categoryId, newCategoryName: tx.newCategoryName }}
+                                                    onChange={choice => handleCategoryChange(index, choice)}
+                                                    ariaLabel={`Categoria de ${tx.description}`}
+                                                />
                                             </td>
                                             <td role="cell" className="status-cell">
-                                                {erro ? (
-                                                    <span className="review-erro-linha">⛔ {erro}</span>
-                                                ) : tx.isDuplicate ? (
-                                                    <span className="badge badge-duplicate">🔁 Já importada</span>
-                                                ) : tx.isNewCategory ? (
-                                                    <span className="badge badge-new">💡 Nova</span>
-                                                ) : (
-                                                    tx.categoryId ? <span className="badge badge-ok">✅ Ok</span> : <span className="badge badge-pending">⚠️ Pendente</span>
-                                                )}
+                                                {renderStatus(tx, erro)}
                                             </td>
                                         </tr>
                                     );

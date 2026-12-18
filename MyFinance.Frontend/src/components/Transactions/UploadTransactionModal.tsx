@@ -18,6 +18,10 @@ import './TransactionModal.css';
 import './UploadTransactionModal.css';
 
 const MAX_FILES = 5;
+const ACCEPTED_EXTENSIONS = ['.csv', '.txt', '.pdf'];
+// Lembra a última conta usada: quem importa o extrato do mesmo banco todo mês
+// não precisa escolher a conta de novo.
+const LAST_ACCOUNT_KEY = 'myfinance:import:lastAccountId';
 
 interface UploadTransactionModalProps {
     isOpen: boolean;
@@ -43,6 +47,7 @@ export function UploadTransactionModal({
     const [accountId, setAccountId] = useState<string>('');
     const [files, setFiles] = useState<File[]>([]);
     const [isLoading, setIsLoading] = useState(false);
+    const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const [isReviewing, setIsReviewing] = useState(false);
@@ -65,10 +70,22 @@ export function UploadTransactionModal({
         }
     }, [isOpen]);
 
+    // Pré-seleciona a conta ao abrir: a última usada, ou a única que existe.
+    useEffect(() => {
+        if (!isOpen || accountId !== '') return;
+
+        const lastUsed = localStorage.getItem(LAST_ACCOUNT_KEY);
+        if (lastUsed && accounts.some(a => a.id === lastUsed)) {
+            setAccountId(lastUsed);
+        } else if (accounts.length === 1) {
+            setAccountId(accounts[0].id);
+        }
+    }, [isOpen, accounts, accountId]);
+
     if (!isOpen) return null;
 
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const selecionados = Array.from(e.target.files ?? []);
+    /** Valida e aplica uma seleção de arquivos, venha do seletor ou de arrastar e soltar. */
+    const selecionarArquivos = (selecionados: File[]) => {
         if (selecionados.length === 0) return;
 
         // Rejeita a seleção inteira em vez de truncar em silêncio: um usuário que
@@ -76,13 +93,31 @@ export function UploadTransactionModal({
         // só depois que 1 ficou de fora sem aviso.
         if (selecionados.length > MAX_FILES) {
             setErrorMessage(`Selecione no máximo ${MAX_FILES} arquivos por vez.`);
-            e.target.value = '';
+            return;
+        }
+
+        // O seletor já filtra pela extensão; arrastar e soltar não.
+        const invalidos = selecionados.filter(
+            f => !ACCEPTED_EXTENSIONS.some(ext => f.name.toLowerCase().endsWith(ext)));
+        if (invalidos.length > 0) {
+            setErrorMessage(
+                `Formato não suportado: ${invalidos.map(f => f.name).join(', ')}. Envie arquivos CSV, TXT ou PDF.`);
             return;
         }
 
         setFiles(selecionados);
         setErrorMessage(null);
+    };
+
+    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        selecionarArquivos(Array.from(e.target.files ?? []));
         e.target.value = '';
+    };
+
+    const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        setIsDragging(false);
+        selecionarArquivos(Array.from(e.dataTransfer.files));
     };
 
     const handleRemoveFile = (index: number) => {
@@ -104,6 +139,7 @@ export function UploadTransactionModal({
             setErrorMessage(null);
 
             const response = await transactionService.uploadFiles(files, accountId);
+            localStorage.setItem(LAST_ACCOUNT_KEY, accountId);
             setImportResult(response.data);
             setIsReviewing(true);
         } catch (error) {
@@ -217,22 +253,24 @@ export function UploadTransactionModal({
                         </label>
 
                         <div
-                            style={{
-                                border: '2px dashed #cbd5e1',
-                                borderRadius: '8px',
-                                padding: '24px',
-                                textAlign: 'center',
-                                backgroundColor: files.length > 0 ? '#f0fdf4' : '#f8fafc',
-                                borderColor: files.length > 0 ? '#86efac' : '#cbd5e1',
-                                cursor: 'pointer',
-                                transition: 'all 0.2s',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                gap: '8px'
-                            }}
+                            className={[
+                                'upload-dropzone',
+                                files.length > 0 ? 'upload-dropzone--pronta' : '',
+                                isDragging ? 'upload-dropzone--arrastando' : ''
+                            ].filter(Boolean).join(' ')}
+                            role="button"
+                            tabIndex={0}
+                            aria-label="Selecionar arquivos do extrato"
                             onClick={handleTriggerFile}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    handleTriggerFile();
+                                }
+                            }}
+                            onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+                            onDragLeave={() => setIsDragging(false)}
+                            onDrop={handleDrop}
                         >
                             <input
                                 type="file"
@@ -246,15 +284,17 @@ export function UploadTransactionModal({
                             {files.length > 0 ? (
                                 <>
                                     <svg width="24" height="24" fill="none" stroke="#16a34a" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                    <span style={{ color: '#15803d', fontWeight: 500, fontSize: '0.9rem' }}>
+                                    <span className="upload-dropzone-pronta-texto">
                                         {files.length === 1 ? '1 arquivo selecionado' : `${files.length} arquivos selecionados`}
                                     </span>
-                                    <span style={{ fontSize: '0.75rem', color: '#16a34a' }}>Clique para escolher outros</span>
+                                    <span className="upload-dropzone-dica">Clique ou arraste para trocar</span>
                                 </>
                             ) : (
                                 <>
                                     <svg width="28" height="28" fill="none" stroke="#64748b" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" /></svg>
-                                    <span style={{ color: '#475569', fontSize: '0.9rem' }}>Clique aqui para selecionar seus arquivos</span>
+                                    <span className="upload-dropzone-texto">
+                                        {isDragging ? 'Solte os arquivos aqui' : 'Arraste os arquivos para cá ou clique para selecionar'}
+                                    </span>
                                 </>
                             )}
                         </div>

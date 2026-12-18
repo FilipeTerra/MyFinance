@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from typing import List
+from typing import Dict, List
 
 from src.Infra.Config.settings import get_settings
 from src.Infra.Llm.ollama_utils import ensure_model
@@ -82,9 +82,18 @@ class IngestRequest(BaseModel):
     directory: str = _BOOKS_DIR
 
 
+class CategoryExample(BaseModel):
+    description: str
+    category: str
+
+
 class SuggestCategoriesRequest(BaseModel):
     descriptions: List[str]
     categories: List[str]
+    # Opcionais: como o usuário já classificou descrições parecidas e se cada
+    # lançamento é entrada ou saída. Uma API sem histórico simplesmente os omite.
+    examples: Dict[str, List[CategoryExample]] = {}
+    kinds: Dict[str, str] = {}
 
 
 class ProactiveInsightRequest(BaseModel):
@@ -277,7 +286,11 @@ async def suggest_categories(request: SuggestCategoriesRequest):
     try:
         suggester = CategorySuggester()
         suggestions = await asyncio.to_thread(
-            suggester.suggest, request.descriptions, request.categories
+            suggester.suggest,
+            request.descriptions,
+            request.categories,
+            {d: [e.model_dump() for e in items] for d, items in request.examples.items()},
+            request.kinds,
         )
         return {"success": True, "suggestions": suggestions}
     except Exception:

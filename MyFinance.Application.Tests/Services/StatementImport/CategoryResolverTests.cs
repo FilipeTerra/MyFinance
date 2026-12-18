@@ -117,14 +117,129 @@ public class CategoryResolverTests
         Assert.Equal(_accountId, dto.AccountId);
     }
 
+    [Fact]
+    public void Resolve_RegistraAOrigemDeCadaClassificacao()
+    {
+        var context = Build(
+            rules: new[] { Rule("LOJA REGRA", _transporte.Id) },
+            history: new[]
+            {
+                new DescriptionCategoryCount("PADARIA CENTRAL", _supermercado.Id, 3),
+                new DescriptionCategoryCount("JIM COM LA GIO CONFE BELO HORIZON BRA", _supermercado.Id, 3)
+            });
+
+        Assert.Equal(CategorySource.Rule, Resolve("LOJA REGRA")(context).Source);
+        Assert.Equal(CategorySource.History, Resolve("PADARIA CENTRAL")(context).Source);
+        Assert.Equal(CategorySource.Merchant, Resolve("JIM COM  58154130 GIO  BELO HORIZON  BRA")(context).Source);
+        Assert.Equal(CategorySource.File, Resolve("LOJA NOVA", fileCategory: "Transporte")(context).Source);
+        Assert.Equal(CategorySource.None, Resolve("ESTABELECIMENTO INEDITO")(context).Source);
+    }
+
+    [Fact]
+    public void Resolve_SugestaoDeComercianteJaTrazOIdDaCategoriaExistente()
+    {
+        var context = Build(
+            history: new[] { new DescriptionCategoryCount("JIM COM LA GIO CONFE BELO HORIZON BRA", _supermercado.Id, 3) });
+
+        var dto = Resolve("JIM COM  58154130 GIO  BELO HORIZON  BRA")(context);
+
+        Assert.Equal(_supermercado.Id, dto.SuggestedCategoryId);
+        Assert.Null(dto.CategoryId);
+    }
+
+    [Fact]
+    public void Resolve_ExpoeAChaveNormalizadaDaDescricao()
+    {
+        var dto = Resolve("IFD*IFOOD CLUB   Osasco   BRA")(Build());
+
+        Assert.Equal("IFD IFOOD CLUB OSASCO", dto.DescriptionKey);
+    }
+
+    [Fact]
+    public void Resolve_HistoricoRecenteVenceUmaMaioriaAntiga()
+    {
+        var now = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var context = Build(now: now, history: new[]
+        {
+            // Dez lançamentos de dois anos atrás contra dois do mês passado: o usuário mudou de ideia.
+            new DescriptionCategoryCount("PADARIA CENTRAL", _supermercado.Id, 10, now.AddDays(-730)),
+            new DescriptionCategoryCount("PADARIA CENTRAL", _transporte.Id, 2, now.AddDays(-20))
+        });
+
+        Assert.Equal(_transporte.Id, Resolve("PADARIA CENTRAL")(context).CategoryId);
+    }
+
+    [Fact]
+    public void Resolve_SemDataNoHistoricoMantemAFrequencia()
+    {
+        var context = Build(history: new[]
+        {
+            new DescriptionCategoryCount("PADARIA CENTRAL", _supermercado.Id, 7, LastUsed: null),
+            new DescriptionCategoryCount("PADARIA CENTRAL", _transporte.Id, 2, LastUsed: null)
+        });
+
+        Assert.Equal(_supermercado.Id, Resolve("PADARIA CENTRAL")(context).CategoryId);
+    }
+
+    [Fact]
+    public void Resolve_DescricaoParecidaComOHistoricoViraSugestao()
+    {
+        var context = Build(
+            history: new[] { new DescriptionCategoryCount("SMART FIT ACADEMIA", _supermercado.Id, 4) });
+
+        var dto = Resolve("SMARTFIT ACADEMIA")(context);
+
+        Assert.Null(dto.CategoryId);
+        Assert.True(dto.IsSuggestion);
+        Assert.Equal(CategorySource.Similar, dto.Source);
+        Assert.Equal(_supermercado.Id, dto.SuggestedCategoryId);
+        Assert.Equal("Supermercado", dto.SuggestedCategoryName);
+    }
+
+    [Fact]
+    public void Resolve_ComercianteConhecidoSugereACategoriaQueOUsuarioTem()
+    {
+        var dto = Resolve("UBER *TRIP HELP.UBER.COM")(Build());
+
+        Assert.Null(dto.CategoryId);
+        Assert.True(dto.IsSuggestion);
+        Assert.Equal(CategorySource.Keyword, dto.Source);
+        Assert.Equal(_transporte.Id, dto.SuggestedCategoryId);
+    }
+
+    [Fact]
+    public void Resolve_ComercianteConhecidoSemCategoriaCorrespondenteFicaEmBranco()
+    {
+        var dto = Resolve("IFD*IFOOD CLUB")(Build());
+
+        Assert.False(dto.IsSuggestion);
+        Assert.Equal(CategorySource.None, dto.Source);
+    }
+
+    [Fact]
+    public void Resolve_CategoriaDeArquivoDesconhecidaCedeLugarAoQueOUsuarioJaClassificou()
+    {
+        var context = Build(
+            history: new[] { new DescriptionCategoryCount("SMART FIT ACADEMIA", _supermercado.Id, 4) });
+
+        // O arquivo diz "Viagem", que o usuário não tem; o histórico parecido é uma pista melhor
+        // do que propor criar uma categoria nova.
+        var dto = Resolve("SMARTFIT ACADEMIA", fileCategory: "Viagem")(context);
+
+        Assert.Equal(CategorySource.Similar, dto.Source);
+        Assert.Equal(_supermercado.Id, dto.SuggestedCategoryId);
+    }
+
     private CategoryResolutionContext Build(
         IEnumerable<CategoryRule>? rules = null,
-        IEnumerable<DescriptionCategoryCount>? history = null)
+        IEnumerable<DescriptionCategoryCount>? history = null,
+        DateTime? now = null)
     {
         return CategoryResolutionContext.Build(
             new[] { _transporte, _supermercado },
             rules ?? Array.Empty<CategoryRule>(),
-            history ?? Array.Empty<DescriptionCategoryCount>());
+            history ?? Array.Empty<DescriptionCategoryCount>(),
+            now);
     }
 
     private CategoryRule Rule(string descriptionKey, Guid categoryId) =>
