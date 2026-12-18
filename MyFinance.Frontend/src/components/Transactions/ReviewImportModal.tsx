@@ -27,8 +27,12 @@ interface ReviewImportModalProps {
  */
 type RowOrigin = CategorySource | 'Manual' | 'Propagated';
 
-type RowStatus = 'pending' | 'suggested' | 'confirmed';
-type RowFilter = 'all' | 'suggested' | 'pending';
+/**
+ * Situação exibida na coluna Status. 'defined' cobre a categoria que o usuário escolheu
+ * (ou que o próprio arquivo informou): já está resolvida, mas não veio do histórico.
+ */
+type RowStatus = 'duplicate' | 'undefined' | 'suggested' | 'history' | 'defined';
+type RowFilter = 'all' | 'defined' | 'pending';
 
 interface EditableTransaction extends SaveBatchTransactionRequestDto {
     // Só as linhas marcadas vão para o lote. Duplicatas chegam desmarcadas.
@@ -47,17 +51,13 @@ interface PropagationNotice {
     previous: Array<[number, EditableTransaction]>;
 }
 
-const ORIGIN_BADGES: Record<RowOrigin, { text: string; hint: string }> = {
-    None: { text: 'Ok', hint: 'Categoria escolhida por você' },
-    Manual: { text: 'Ok', hint: 'Categoria escolhida por você' },
-    Propagated: { text: '🔗 Igual às outras', hint: 'Copiada de outro lançamento com a mesma descrição' },
-    Rule: { text: '✅ Regra', hint: 'Você já classificou esta descrição antes' },
-    History: { text: '🕘 Histórico', hint: 'Mesma descrição de lançamentos anteriores' },
-    Merchant: { text: '💡 Mesmo comércio', hint: 'Mesmo comerciante de lançamentos anteriores — confira' },
-    Similar: { text: '💡 Parecido', hint: 'Descrição parecida com lançamentos anteriores — confira' },
-    File: { text: '📄 Do arquivo', hint: 'Categoria informada pelo próprio extrato' },
-    Keyword: { text: '💡 Palavra-chave', hint: 'Comerciante conhecido — confira' },
-    Ai: { text: '✨ IA', hint: 'Palpite da IA — confira antes de salvar' },
+/** Dica (title) da sugestão, para quem quiser saber de onde ela veio. */
+const SUGGESTION_HINTS: Partial<Record<RowOrigin, string>> = {
+    Merchant: 'Mesmo comerciante de lançamentos anteriores',
+    Similar: 'Descrição parecida com lançamentos anteriores',
+    Keyword: 'Comerciante conhecido',
+    File: 'Categoria informada pelo extrato',
+    Ai: 'Palpite da IA',
 };
 
 // Quando a descrição já traz "(Parcela 2 de 6)", repetir a informação abaixo só polui a linha.
@@ -66,8 +66,17 @@ const MARCADOR_DE_PARCELA = /parcela\s+\d+\s+de\s+\d+/i;
 const hasCategory = (tx: EditableTransaction) =>
     tx.isNewCategory ? !!tx.newCategoryName?.trim() : !!tx.categoryId;
 
-const statusOf = (tx: EditableTransaction): RowStatus =>
-    !hasCategory(tx) ? 'pending' : tx.suggested ? 'suggested' : 'confirmed';
+const statusOf = (tx: EditableTransaction): RowStatus => {
+    if (tx.isDuplicate) return 'duplicate';
+    if (!hasCategory(tx)) return 'undefined';
+    if (tx.suggested) return 'suggested';
+    return tx.origin === 'Rule' || tx.origin === 'History' ? 'history' : 'defined';
+};
+
+/** "Definidos" são os já resolvidos; "Pendentes" é tudo o que ainda pede atenção. */
+const matchesFilter = (status: RowStatus, filter: RowFilter) =>
+    filter === 'all'
+    || (filter === 'defined' ? status === 'history' || status === 'defined' : status !== 'history' && status !== 'defined');
 
 const fieldsFromChoice = (choice: CategoryChoice) =>
     choice.categoryId
@@ -90,10 +99,11 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
     const aiTransactions = importResult.transactions;
 
     const selecionadas = editableTransactions.filter(tx => tx.selected);
-    // "Pendente" é o que falta categorizar entre o que vai ser salvo — linha
-    // desmarcada sem categoria não impede nada.
-    const pendentes = selecionadas.filter(tx => statusOf(tx) === 'pending').length;
+    // Sem categoria entre o que vai ser salvo — linha desmarcada sem categoria não impede nada.
+    const semCategoria = selecionadas.filter(tx => !hasCategory(tx)).length;
     const sugeridas = selecionadas.filter(tx => statusOf(tx) === 'suggested').length;
+    const definidos = editableTransactions.filter(tx => matchesFilter(statusOf(tx), 'defined')).length;
+    const pendentes = editableTransactions.length - definidos;
     const todasSelecionadas = editableTransactions.length > 0
         && selecionadas.length === editableTransactions.length;
     // Com um arquivo só, a tela fica exatamente como sempre foi — o resumo por
@@ -192,7 +202,7 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
         setEditableTransactions(editableTransactions.map(tx => ({ ...tx, selected })));
     };
 
-    const canSubmit = !salvando && selecionadas.length > 0 && pendentes === 0;
+    const canSubmit = !salvando && selecionadas.length > 0 && semCategoria === 0;
 
     const handleConfirm = async () => {
         // O índice que o servidor devolve é da lista ENVIADA — só as marcadas.
@@ -234,27 +244,31 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
 
     const renderStatus = (tx: EditableTransaction, erro: string | undefined) => {
         if (erro) return <span className="review-erro-linha">⛔ {erro}</span>;
-        if (tx.isDuplicate) return <span className="badge badge-duplicate">🔁 Já importada</span>;
 
-        const status = statusOf(tx);
-        if (status === 'pending') return <span className="badge badge-pending">⚠️ Pendente</span>;
-
-        const origem = ORIGIN_BADGES[tx.origin];
-        const nova = tx.isNewCategory ? ' · nova' : '';
-        const classe = status === 'suggested' ? 'badge-new' : 'badge-ok';
-
-        return (
-            <span className={`badge ${classe}`} title={origem.hint}>
-                {origem.text}{nova}
-            </span>
-        );
+        switch (statusOf(tx)) {
+            case 'duplicate':
+                return <span className="badge badge-duplicate">🔁 Já importada</span>;
+            case 'undefined':
+                return <span className="badge badge-pending">⚠️ Indefinido</span>;
+            case 'suggested': {
+                const dica = [
+                    SUGGESTION_HINTS[tx.origin],
+                    tx.isNewCategory ? 'a categoria será criada ao salvar' : null
+                ].filter(Boolean).join(' — ');
+                return <span className="badge badge-new" title={dica || undefined}>💡 Sugestão</span>;
+            }
+            case 'history':
+                return <span className="badge badge-ok">🕘 Histórico</span>;
+            default:
+                return <span className="badge badge-ok">✅ Definida</span>;
+        }
     };
 
     if (!isOpen) return null;
 
     const visiveis = editableTransactions
         .map((tx, index) => ({ tx, index }))
-        .filter(({ tx }) => filtro === 'all' || (tx.selected && statusOf(tx) === filtro));
+        .filter(({ tx }) => matchesFilter(statusOf(tx), filtro));
 
     return (
         <Modal
@@ -301,8 +315,8 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                         <p className="modal-aviso" role="status">
                             ⚠️ O agente de IA está indisponível. As transações foram lidas normalmente e
                             classificadas pelo que você já registrou antes
-                            {pendentes > 0
-                                ? `; ${pendentes} ainda precisa(m) de categoria.`
+                            {semCategoria > 0
+                                ? `; ${semCategoria} ainda precisa(m) de categoria.`
                                 : '.'}
                         </p>
                     )}
@@ -336,8 +350,8 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
 
                     <div className="review-filtros" role="group" aria-label="Filtrar lançamentos">
                         {([
-                            ['all', `Todas (${editableTransactions.length})`],
-                            ['suggested', `Sugestões (${sugeridas})`],
+                            ['all', `Todos (${editableTransactions.length})`],
+                            ['defined', `Definidos (${definidos})`],
                             ['pending', `Pendentes (${pendentes})`],
                         ] as Array<[RowFilter, string]>).map(([valor, rotulo]) => (
                             <button
@@ -410,7 +424,7 @@ export const ReviewImportModal: React.FC<ReviewImportModalProps> = ({
                                             key={index}
                                             role="row"
                                             className={[
-                                                statusOf(tx) === 'confirmed' ? 'row-confirmed' : 'row-suggestion',
+                                                matchesFilter(statusOf(tx), 'defined') ? 'row-confirmed' : 'row-suggestion',
                                                 tx.isDuplicate ? 'row-duplicate' : '',
                                                 tx.selected ? '' : 'row-unselected',
                                                 erro ? 'row-error' : ''
